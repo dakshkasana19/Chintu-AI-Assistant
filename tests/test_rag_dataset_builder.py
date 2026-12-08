@@ -6,6 +6,7 @@ from pathlib import Path
 from scripts.build_rag_dataset import (
     DATA_DIR,
     MANIFEST_PATH,
+    _apply_train_validation_review_draft,
     _apply_reviewed_annotations,
     _build_examples,
     _read_approved_topic_groups,
@@ -82,3 +83,42 @@ def test_approved_overrides_update_both_paired_test_bundles() -> None:
         )
         assert renaissance["relevance"] == 0
         assert example["annotation_status"] == "user_approved_provisional"
+
+
+def test_assistant_review_adds_candidates_and_updates_answerability() -> None:
+    topics = _read_jsonl(MANIFEST_PATH)
+    examples = _build_examples(topics)
+    train_topics = list(
+        dict.fromkeys(
+            str(example["topic_group"])
+            for example in examples
+            if example["split"] == "train"
+        )
+    )
+    topic_id, candidate_topic_id = train_topics[:2]
+    review_rows = [
+        {
+            "topic_id": topic_id,
+            "split": "train",
+            "candidate_passage_id": f"p-{candidate_topic_id}",
+            "candidate_origin": "bm25_distractor",
+            "assistant_proposed_relevance": "3",
+            "review_status": "assistant_provisional_not_user_approved",
+        }
+    ]
+
+    reviewed = _apply_train_validation_review_draft(examples, review_rows)
+    paired = [example for example in reviewed if example["topic_group"] == topic_id]
+
+    assert len(paired) == 2
+    for example in paired:
+        candidate = next(
+            candidate
+            for candidate in example["candidate_labels"]
+            if candidate["passage_id"] == f"p-{candidate_topic_id}"
+        )
+        assert candidate["relevance"] == 3
+        assert candidate["origin"] == "assistant_provisional:bm25_distractor"
+        assert example["annotation_status"] == "assistant_provisional_review"
+        assert example["answerability"] == "answerable"
+        assert f"p-{candidate_topic_id}" in example["supporting_passage_ids"]

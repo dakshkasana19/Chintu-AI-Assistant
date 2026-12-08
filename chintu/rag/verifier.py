@@ -78,13 +78,14 @@ class GroundingVerifier:
                 source_url=top.source_result.url,
             )
 
-        # Select up to 2-3 concise sentences from the evidence
+        # Select key evidence passages across top sources for rich fact coverage
         selected_sentences: list[str] = [top.passage]
-        # Include a second highly scored sentence if from the same source
-        for p in ranked_passages[1:3]:
-            if p.source_result.url == top.source_result.url and p.score > 0.4:
-                if p.passage not in selected_sentences and len(" ".join(selected_sentences)) < 280:
+        total_len = len(top.passage)
+        for p in ranked_passages[1:5]:
+            if p.score > 0.35 and p.passage not in selected_sentences:
+                if total_len + len(p.passage) < 600:
                     selected_sentences.append(p.passage)
+                    total_len += len(p.passage)
 
         answer_text = " ".join(selected_sentences).strip()
 
@@ -92,10 +93,15 @@ class GroundingVerifier:
         answer_text = re.sub(r"\[\d+\]|\[citation needed\]", "", answer_text, flags=re.IGNORECASE)
         answer_text = re.sub(r"\s+", " ", answer_text).strip()
 
+        # Clean title for natural display and avoid concatenated scraper noise
+        source_title = top.source_result.title.split("\n")[0].strip()
+        if len(source_title) > 70:
+            source_title = source_title[:70].rsplit(" ", 1)[0].strip()
+
         return VerifiedAnswer(
             answer=answer_text,
             confidence=confidence,
             verified=True,
-            source_title=top.source_result.title,
+            source_title=source_title,
             source_url=top.source_result.url,
         )

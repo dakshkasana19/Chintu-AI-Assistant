@@ -211,6 +211,29 @@ def _model_ranking_scores(
     return dict(zip(passage_ids, _positive_probability(model, texts)))
 
 
+def _hybrid_ranking_scores(
+    model: Pipeline,
+    example: Mapping[str, object],
+    passages: Mapping[str, Mapping[str, object]],
+    reranker: BM25Reranker,
+) -> dict[str, float]:
+    passage_ids = _candidate_ids(example)
+    bm25_scores, _ = _bm25_ranking(example, passages, reranker)
+    model_scores = _model_ranking_scores(model, example, passages)
+    ordered_ids = sorted(
+        passage_ids,
+        key=lambda passage_id: (
+            -bm25_scores.get(passage_id, 0.0),
+            -model_scores.get(passage_id, 0.0),
+            passage_id,
+        ),
+    )
+    return {
+        passage_id: float(len(ordered_ids) - index)
+        for index, passage_id in enumerate(ordered_ids)
+    }
+
+
 def _baseline_answerability(
     examples: list[dict[str, object]],
     passages: Mapping[str, Mapping[str, object]],
@@ -302,9 +325,9 @@ def main() -> None:
             "split_bundles": dict(Counter(str(example["split"]) for example in examples)),
             "annotation_status_by_split": annotation_status_by_split,
             "caveat": (
-                "Train and validation labels remain assistant drafts. Test labels are user-approved "
-                "provisionally, not expert fact-checked. Metrics are preliminary and do not establish "
-                "real-world answer quality."
+                "Train and validation include assistant-provisional label suggestions that were not "
+                "user-reviewed. Test labels are user-approved provisionally, not expert fact-checked. "
+                "Metrics are preliminary and do not establish real-world answer quality."
             ),
         },
         "versions": {"scikit_learn": sklearn.__version__},
@@ -319,6 +342,9 @@ def main() -> None:
         model_scores = lambda example: _model_ranking_scores(  # noqa: E731
             passage_ranker, example, passages_by_id
         )
+        hybrid_scores = lambda example: _hybrid_ranking_scores(  # noqa: E731
+            passage_ranker, example, passages_by_id, reranker
+        )
         bm25_scores = lambda example: _bm25_ranking(  # noqa: E731
             example, passages_by_id, reranker
         )[0]
@@ -328,6 +354,10 @@ def main() -> None:
                 model_scores,
             ),
             "bm25_baseline": _ranking_metrics(split_examples, bm25_scores),
+            "bm25_with_ml_tiebreak": _ranking_metrics(
+                split_examples,
+                hybrid_scores,
+            ),
         }
 
     for split_name, split_examples in (

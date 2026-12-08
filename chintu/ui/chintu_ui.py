@@ -1,8 +1,9 @@
 import math
+import sys
 import numpy as np
 from PyQt6.QtWidgets import QMainWindow, QApplication
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal, QObject, QRectF
-from PyQt6.QtGui import QPainter, QColor, QPen
+from PyQt6.QtGui import QPainter, QColor, QPen, QCursor
 
 
 class UIBridge(QObject):
@@ -38,11 +39,9 @@ class ChintuCoreUI(QMainWindow):
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint |
             Qt.WindowType.WindowStaysOnTopHint |
-            Qt.WindowType.Tool |
             Qt.WindowType.NoDropShadowWindowHint
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
         self.setStyleSheet("background: transparent; border: none;")
 
         # Canvas sized for the larger central circle
@@ -75,24 +74,49 @@ class ChintuCoreUI(QMainWindow):
         self.timer.timeout.connect(self.update_animation)
         self.timer.start(16)
 
-        # Start hidden in sleep mode
+        # Start hidden in sleep mode and reveal the indicator after wake confirmation.
         self.hide()
 
     def reposition_window(self):
-        screen = QApplication.primaryScreen()
+        screen = None
+        try:
+            cursor_pos = QCursor.pos()
+            screen = QApplication.screenAt(cursor_pos)
+        except Exception:
+            pass
+        if screen is None:
+            screen = QApplication.primaryScreen()
         if screen:
             screen_geo = screen.availableGeometry()
-            # Exact dead center of primary screen
+            # Exact dead center of screen
             x = screen_geo.x() + int((screen_geo.width() - self.width_) / 2)
             y = screen_geo.y() + int((screen_geo.height() - self.height_) / 2)
-            self.move(x, y)
+            self.setGeometry(x, y, self.width_, self.height_)
+
+    def _force_topmost(self):
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+                user32 = ctypes.windll.user32
+                hwnd = int(self.winId())
+                user32.SetWindowPos.argtypes = [
+                    wintypes.HWND, wintypes.HWND,
+                    ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                    ctypes.c_uint
+                ]
+                user32.SetWindowPos.restype = wintypes.BOOL
+                # HWND_TOPMOST = -1, SWP_NOSIZE=1, SWP_NOMOVE=2, SWP_SHOWWINDOW=0x40, SWP_NOACTIVATE=0x10
+                user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0040 | 0x0010 | 0x0001 | 0x0002)
+            except Exception:
+                pass
 
     def toggle_visibility(self, visible: bool):
         if visible:
             self.reposition_window()
             self.show()
             self.raise_()
-            self.activateWindow()
+            self._force_topmost()
             self.expansion = 0.0
             self.update()
         else:

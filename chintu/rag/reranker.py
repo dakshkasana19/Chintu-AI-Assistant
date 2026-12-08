@@ -54,13 +54,19 @@ class BM25Reranker:
         # Break results into sentence/short passage units
         passages: list[tuple[str, SearchResult]] = []
         for r in results:
-            sentences = re.split(r"(?<=[.!?])\s+", r.extract.strip())
+            text = r.extract.strip()
+            # If the snippet is already short, preserve it whole for full factual context
+            if len(text) <= 320:
+                passages.append((text, r))
+                continue
+            sentences = re.split(r"(?<=[.!?])\s+", text)
             for s in sentences:
                 s_clean = s.strip()
-                if len(s_clean) >= 20:
+                # Skip isolated question fragments which match queries lexically but contain no answers
+                if len(s_clean) >= 20 and not s_clean.endswith("?"):
                     passages.append((s_clean, r))
             if not sentences or all(len(s.strip()) < 20 for s in sentences):
-                passages.append((r.extract.strip(), r))
+                passages.append((text, r))
 
         if not passages:
             return []

@@ -12,10 +12,11 @@ Chintu AI is a Windows desktop voice-assistant project rebuilt around local audi
 | Local wake-word detection | Phase 2: VAD-gated Vosk grammar candidate plus faster-whisper confirmation | `chintu/audio/wake.py` |
 | Local command transcription | Phase 3: faster-whisper CPU/int8 with confidence filtering | `chintu/asr.py` |
 | Deterministic Windows actions | Phase 4: local intent routing and Windows action execution; destructive actions require confirmation | `chintu/actions/` |
-| Grounded retrieval and answer verification | Phase 6: keyless Wikipedia, Open-Meteo, DuckDuckGo with BM25 reranking and grounding verification | `chintu/rag/` |
-| Offline speech output | Phase 5: Piper neural voice with pyttsx3 fallback, streaming PCM, and barge-in | `chintu/tts.py` |
+| Grounded retrieval and answer verification | Phase 6: keyless Wikipedia, Open-Meteo, DuckDuckGo with BM25 ranking, an ML tie-breaker, and grounding verification | `chintu/rag/` |
+| Natural spoken answers | Optional local Ollama LLM rewrites verified answers only; the extractive answer is retained if Ollama is unavailable | `chintu/rag/llm.py` |
+| Offline speech output | Phase 5: Piper neural voice with pyttsx3 fallback and streaming PCM; barge-in is deferred until echo cancellation is available | `chintu/tts.py` |
 
-All pipeline stages are implemented and run 100% locally on CPU without API keys, accounts, or cloud speech services.
+The voice, retrieval, and optional answer-generation stages run locally on CPU without API keys, accounts, or cloud speech services. Public-source search still sends the search query to the source as described below.
 
 ## Setup
 
@@ -35,9 +36,11 @@ Phase 3 passes only new VAD-delimited speech captured after wake confirmation to
 
 Phase 4 routes normalized commands to a deterministic local intent router and Windows action executor. Supported actions include opening apps and HTTPS websites, closing apps, volume/brightness/media controls, locking the workstation, screenshots, local date/time and system status, timers, alarms, and power operations. Closing apps and power operations require a separate spoken confirmation; shutdown/restart are scheduled with a delay and can be canceled.
 
-Phase 5 provides offline speech output with `chintu/tts.py`. It integrates the offline Piper neural TTS engine (`piper-tts`) with a `pyttsx3` (Windows SAPI5) fallback. Audio is rendered as 16-bit/float32 PCM and played through `sounddevice.OutputStream` in 50 ms chunks. VAD-confirmed speech onset interrupts playback; utterance capture then continues and routes the completed segment to command ASR. A dedicated normalizer expands abbreviations, units, currencies, numbers, and strips markdown. The Piper voice model is optional; prepare it with `python scripts/download_models.py --tts`, otherwise the configured `auto` engine falls back to the installed system voice.
+Phase 5 provides offline speech output with `chintu/tts.py`. It integrates the offline Piper neural TTS engine (`piper-tts`) with a `pyttsx3` (Windows SAPI5) fallback. Audio is rendered as 16-bit/float32 PCM and played through `sounddevice.OutputStream` in 50 ms chunks. Microphone speech segments are ignored while TTS is speaking so speaker echo cannot cancel Chintu's reply; the echo gate also suppresses residual playback immediately afterward. Voice barge-in is deferred until acoustic echo cancellation can distinguish user speech from assistant output. A dedicated normalizer expands abbreviations, units, currencies, numbers, and strips markdown. The Piper voice model is optional; prepare it with `python scripts/download_models.py --tts`, otherwise the configured `auto` engine falls back to the installed system voice.
 
-Phase 6 implements retrieval with `chintu/rag/`. General information queries route to keyless public sources: Open-Meteo for live weather and geocoding, Wikipedia REST API for encyclopedic summaries, and DuckDuckGo for web search. Extracted passages are reranked using Okapi BM25. The verifier returns extractive passages only when lexical evidence coverage and the configured relevance threshold pass; otherwise it abstains. This deterministic lexical check is not semantic fact-checking and cannot guarantee truth. Verified responses include the source title. Weather requests without an explicit location ask for one rather than assuming a default city.
+Phase 6 implements retrieval with `chintu/rag/`. General information queries route to keyless public sources: Open-Meteo for live weather and geocoding, Wikipedia REST API for encyclopedic summaries, and DuckDuckGo for web search. Extracted passages are ranked using Okapi BM25; the trained local passage model breaks BM25 ties only and cannot override a higher BM25 score. The verifier returns extractive passages only when lexical evidence coverage and the configured relevance threshold pass; otherwise it abstains. This deterministic lexical check is not semantic fact-checking and cannot guarantee truth. When enabled, a local Ollama model rewrites only verified general answers to sound more natural; it receives the question and verified answer through the loopback interface and is instructed not to add facts. If the local model is unavailable, Chintu uses the verified extractive answer. Verified responses include the source title. Weather requests without an explicit location ask for one rather than assuming a default city.
+
+To enable natural phrasing, install Ollama locally, download the configured model (default `qwen2.5:3b`), and keep its local service running. The Python integration uses the already-required `requests` package. Set `llm_enabled = false` to disable generation. The LLM only rewrites answers that passed grounding verification; it is not used to decide facts or answer from model memory.
 
 The model downloader fetches the Indian-English small Vosk model from its public model endpoint and verifies the pinned archive SHA-256 before safe extraction. It prepares faster-whisper models in the local Hugging Face model cache. Runtime model loading uses `local_files_only=True`, so it does not fetch models while processing microphone audio. Use `python scripts/download_models.py --wake` to prepare the default model assets manually.
 
@@ -63,7 +66,7 @@ Defaults are documented in `config.toml.example`. Phase 1 audio settings include
 
 ## No API keys, ever
 
-The assistant does not use API keys, accounts, paid services, or hosted language models. The Phase 0 runtime makes no network requests. Later phases may use only the following keyless public services or model distribution sites:
+The assistant does not use API keys, accounts, paid services, or hosted language models. Its optional LLM integration uses the local Ollama service only; model distribution requires a one-time download. The Phase 0 runtime makes no network requests. Later phases may use only the following keyless public services or model distribution sites:
 
 | Service | Intended purpose | Data sent |
 |---|---|---|
@@ -76,6 +79,7 @@ The assistant does not use API keys, accounts, paid services, or hosted language
 | Public RSS/Atom feeds | Current-event retrieval | Feed URL requests; no audio |
 | Public model distribution endpoints | One-time model downloads | Model file requests; no audio |
 | Retrieved public web pages | Source text for answer grounding | Page URL requests; no audio |
+| Local Ollama service | Rewrite verified answers into conversational speech | Question and already-verified answer sent to `127.0.0.1` only |
 
 Microphone audio remains on the device and is processed in memory by local VAD and local Vosk/Whisper models. Search text can be sent only to the keyless public services listed above when retrieval is implemented. Grounding, verification, and abstention are intended to reduce unsupported answers; answer quality still depends on the quality and availability of the sources.
 
@@ -91,7 +95,8 @@ flowchart LR
     Router --> Actions[Windows actions]
     Router --> Retrieval[Keyless retrieval sources]
     Retrieval --> Verify[Grounding and verification]
-    Verify --> TTS[Offline Piper / pyttsx3]
+    Verify --> Polish[Optional local LLM phrasing]
+    Polish --> TTS[Offline Piper / pyttsx3]
     TTS --> UI
 ```
 

@@ -245,7 +245,13 @@ class DuckDuckGoClient:
         try:
             from ddgs import DDGS
 
-            ddgs_results = list(DDGS(timeout=self.timeout).text(query, max_results=self.max_results))
+            ddgs_results: list[dict[str, Any]] = []
+            try:
+                ddgs_results = list(DDGS(timeout=self.timeout).text(query, max_results=self.max_results))
+            except Exception:
+                # Fallback to html backend if default api encounters rate-limiting or parser issues
+                ddgs_results = list(DDGS(timeout=self.timeout).text(query, max_results=self.max_results, backend="html"))
+
             for item in ddgs_results:
                 title = item.get("title", "").strip()
                 body = item.get("body", "").strip()

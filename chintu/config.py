@@ -5,6 +5,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import tomli
 
@@ -73,6 +74,10 @@ class AssistantConfig:
     rag_max_results: int = 4
     rag_timeout_seconds: float = 6.0
     rag_min_confidence: float = 0.25
+    llm_enabled: bool = True
+    llm_model: str = "qwen2.5:3b"
+    llm_base_url: str = "http://127.0.0.1:11434"
+    llm_timeout_seconds: float = 30.0
     logging_level: str = "INFO"
     log_dir: str = "logs"
     model_dir: str = "models"
@@ -143,6 +148,10 @@ def load_config(config_path: str | Path | None = None) -> AssistantConfig:
             "rag_max_results": 4,
             "rag_timeout_seconds": 6.0,
             "rag_min_confidence": 0.25,
+            "llm_enabled": True,
+            "llm_model": "qwen2.5:3b",
+            "llm_base_url": "http://127.0.0.1:11434",
+            "llm_timeout_seconds": 30.0,
             "logging_level": "INFO",
             "log_dir": "logs",
             "model_dir": "models",
@@ -267,6 +276,14 @@ def load_config(config_path: str | Path | None = None) -> AssistantConfig:
         rag_min_confidence=float(
             assistant.get("rag_min_confidence", defaults["assistant"]["rag_min_confidence"])
         ),
+        llm_enabled=boolean_setting("llm_enabled"),
+        llm_model=str(assistant.get("llm_model", defaults["assistant"]["llm_model"])).strip(),
+        llm_base_url=str(
+            assistant.get("llm_base_url", defaults["assistant"]["llm_base_url"])
+        ).rstrip("/"),
+        llm_timeout_seconds=float(
+            assistant.get("llm_timeout_seconds", defaults["assistant"]["llm_timeout_seconds"])
+        ),
         logging_level=logging_level,
         log_dir=str(assistant.get("log_dir", defaults["assistant"]["log_dir"])),
         model_dir=str(assistant.get("model_dir", defaults["assistant"]["model_dir"])),
@@ -335,4 +352,19 @@ def load_config(config_path: str | Path | None = None) -> AssistantConfig:
         raise ValueError("rag_timeout_seconds must be finite and positive")
     if not math.isfinite(config.rag_min_confidence) or not (0.0 <= config.rag_min_confidence <= 1.0):
         raise ValueError("rag_min_confidence must be between 0.0 and 1.0")
+    if not config.llm_model:
+        raise ValueError("llm_model must not be empty")
+    llm_url = urlsplit(config.llm_base_url)
+    if (
+        llm_url.scheme != "http"
+        or llm_url.hostname not in {"localhost", "127.0.0.1", "::1"}
+        or llm_url.username is not None
+        or llm_url.password is not None
+        or llm_url.path not in {"", "/"}
+        or llm_url.query
+        or llm_url.fragment
+    ):
+        raise ValueError("llm_base_url must be a plain HTTP loopback address")
+    if not math.isfinite(config.llm_timeout_seconds) or config.llm_timeout_seconds <= 0.0:
+        raise ValueError("llm_timeout_seconds must be finite and positive")
     return config

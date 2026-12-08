@@ -272,6 +272,115 @@ def _read_approved_topic_groups(path: Path) -> set[str]:
         }
 
 
+def _read_train_validation_review_draft(path: Path) -> list[dict[str, str]]:
+    required_fields = {
+        "topic_id",
+        "split",
+        "candidate_passage_id",
+        "candidate_origin",
+        "assistant_proposed_relevance",
+        "review_status",
+    }
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        if not required_fields.issubset(reader.fieldnames or []):
+            raise ValueError(f"Review draft is missing required columns: {path}")
+        return [
+            {key: str(value or "") for key, value in row.items()}
+            for row in reader
+        ]
+
+
+def _apply_train_validation_review_draft(
+    examples: list[dict[str, object]],
+    review_rows: list[dict[str, str]],
+) -> list[dict[str, object]]:
+    split_by_topic: dict[str, str] = {}
+    examples_by_topic: dict[str, list[dict[str, object]]] = defaultdict(list)
+    for example in examples:
+        topic_id = str(example["topic_group"])
+        split = str(example["split"])
+        previous_split = split_by_topic.setdefault(topic_id, split)
+        if previous_split != split:
+            raise ValueError(f"Topic {topic_id} appears in multiple splits")
+        examples_by_topic[topic_id].append(example)
+
+    seen_reviews: set[tuple[str, str]] = set()
+    for row in review_rows:
+        topic_id = row["topic_id"]
+        candidate_id = row["candidate_passage_id"]
+        key = (topic_id, candidate_id)
+        if key in seen_reviews:
+            raise ValueError(f"Duplicate train/validation review: {key}")
+        seen_reviews.add(key)
+        if row["review_status"] != "assistant_provisional_not_user_approved":
+            raise ValueError(f"Unexpected review status for {key}")
+        if topic_id not in split_by_topic or split_by_topic[topic_id] not in {
+            "train",
+            "validation",
+        }:
+            raise ValueError(f"Review topic is not in train or validation: {topic_id}")
+        if row["split"] != split_by_topic[topic_id]:
+            raise ValueError(f"Review split does not match topic split: {key}")
+        if not candidate_id.startswith("p-"):
+            raise ValueError(f"Invalid candidate passage ID in review: {candidate_id}")
+        candidate_topic_id = candidate_id[2:]
+        if candidate_topic_id not in split_by_topic:
+            raise ValueError(f"Unknown candidate passage in review: {candidate_id}")
+        if split_by_topic[candidate_topic_id] != split_by_topic[topic_id]:
+            raise ValueError(f"Reviewed candidate crosses data splits: {key}")
+        relevance = int(row["assistant_proposed_relevance"])
+        if relevance not in {0, 1, 2, 3}:
+            raise ValueError(f"Invalid assistant-proposed relevance for {key}")
+        origin = f"assistant_provisional:{row['candidate_origin']}"
+        if not row["candidate_origin"]:
+            raise ValueError(f"Missing candidate origin in review: {key}")
+
+        paired_examples = examples_by_topic[topic_id]
+        if len(paired_examples) != 2:
+            raise ValueError(f"Expected paired evidence bundles for topic {topic_id}")
+        for example in paired_examples:
+            raw_candidates = example.get("candidate_labels")
+            if not isinstance(raw_candidates, list) or not all(
+                isinstance(candidate, dict) for candidate in raw_candidates
+            ):
+                raise ValueError(f"Invalid candidate labels for topic {topic_id}")
+            candidates = cast(list[dict[str, object]], raw_candidates)
+            existing = next(
+                (
+                    candidate
+                    for candidate in candidates
+                    if str(candidate["passage_id"]) == candidate_id
+                ),
+                None,
+            )
+            if existing is None:
+                candidates.append(
+                    {
+                        "passage_id": candidate_id,
+                        "relevance": relevance,
+                        "origin": origin,
+                    }
+                )
+            else:
+                existing["relevance"] = relevance
+                existing["origin"] = origin
+
+            if relevance == 3:
+                raw_supporting_ids = example.get("supporting_passage_ids")
+                if not isinstance(raw_supporting_ids, list):
+                    raise ValueError(
+                        f"Invalid supporting passage IDs for topic {topic_id}"
+                    )
+                supporting_ids = cast(list[str], raw_supporting_ids)
+                if candidate_id not in supporting_ids:
+                    supporting_ids.append(candidate_id)
+                example["answerability"] = "answerable"
+
+            example["annotation_status"] = "assistant_provisional_review"
+    return examples
+
+
 def _apply_reviewed_annotations(
     examples: list[dict[str, object]],
     overrides: list[dict[str, object]],
@@ -360,6 +469,12 @@ def main() -> None:
         examples,
         _read_jsonl(DATA_DIR / "reviewed_label_overrides.jsonl"),
         _read_approved_topic_groups(DATA_DIR / "test_label_review_draft.csv"),
+    )
+    examples = _apply_train_validation_review_draft(
+        examples,
+        _read_train_validation_review_draft(
+            DATA_DIR / "train_validation_label_review_draft.csv"
+        ),
     )
     _write_jsonl(
         DATA_DIR / "expanded_passages.jsonl",

@@ -24,6 +24,9 @@ def test_config_defaults_when_file_is_missing(tmp_path: Path) -> None:
     assert config.asr_no_speech_threshold == 0.6
     assert config.asr_log_prob_threshold == -1.0
     assert config.asr_compression_ratio_threshold == 2.4
+    assert config.llm_enabled
+    assert config.llm_model == "qwen2.5:3b"
+    assert config.llm_base_url == "http://127.0.0.1:11434"
     assert config.logging_level == "INFO"
 
 
@@ -58,7 +61,7 @@ def test_config_rejects_non_finite_rag_timeout(tmp_path: Path) -> None:
         load_config(config_path)
 
 
-@pytest.mark.parametrize("setting", ["tts_enabled", "rag_enabled"])
+@pytest.mark.parametrize("setting", ["tts_enabled", "rag_enabled", "llm_enabled"])
 def test_config_rejects_non_boolean_feature_switches(
     tmp_path: Path,
     setting: str,
@@ -67,6 +70,17 @@ def test_config_rejects_non_boolean_feature_switches(
     config_path.write_text(f'[assistant]\n{setting} = "false"\n', encoding="utf-8")
 
     with pytest.raises(ValueError, match=f"{setting} must be a boolean"):
+        load_config(config_path)
+
+
+def test_config_rejects_non_loopback_llm_url(tmp_path: Path) -> None:
+    config_path = tmp_path / "config.toml"
+    config_path.write_text(
+        '[assistant]\nllm_base_url = "https://example.com"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValueError, match="llm_base_url must be a plain HTTP loopback address"):
         load_config(config_path)
 
 
@@ -176,12 +190,17 @@ def test_ui_stays_in_standby_until_wake_confirmation(monkeypatch: pytest.MonkeyP
     app = QApplication.instance() or QApplication([])
     bridge = UIBridge()
     window = ChintuCoreUI(bridge)
+    app.processEvents()
+    assert not window.isVisible()
 
     bridge.status_changed.emit("Standby - say Chintu")
     app.processEvents()
     assert window.status_text == "STANDBY - SAY CHINTU"
     assert window.amp_mult == 1.2
 
+    bridge.visibility_changed.emit(True)
+    app.processEvents()
+    assert window.isVisible()
     bridge.status_changed.emit("Listening - wake word confirmed")
     app.processEvents()
     assert window.status_text == "LISTENING - WAKE WORD CONFIRMED"

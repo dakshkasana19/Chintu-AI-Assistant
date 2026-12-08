@@ -49,7 +49,6 @@ class ChintuRuntime:
         self._asr: FasterWhisperASR | None = None
         self._tts: TextToSpeech | None = None
         self._rag: RAGPipeline | None = None
-        self._tts_barge_in = threading.Event()
         self._intent_router = IntentRouter(self.config.exit_phrases)
         self._actions: WindowsActionExecutor | None = None
         self._pending_confirmation: tuple[Intent, float] | None = None
@@ -110,29 +109,19 @@ class ChintuRuntime:
         with self._state_lock:
             if self.state.state is AssistantState.SPEAKING:
                 self.state.transition(AssistantState.LISTENING)
-        if self._tts_barge_in.is_set():
-            self._tts_barge_in.clear()
-            self._tts_echo_gate_until = 0.0
-        else:
-            self._tts_echo_gate_until = time.monotonic() + 0.8
+        self._tts_echo_gate_until = time.monotonic() + 0.8
         self.bridge.status_changed.emit("Listening for command")
 
-    def _interrupt_tts_for_speech(self) -> None:
-        with self._state_lock:
-            if self.state.state is not AssistantState.SPEAKING:
-                return
-            self.state.transition(AssistantState.LISTENING)
-
-        self._tts_barge_in.set()
-        if self._tts is not None:
-            self._tts.interrupt()
-        self._tts_echo_gate_until = 0.0
-        self.bridge.status_changed.emit("Listening for command")
-
-    def _respond(self, message: str, *, speak: bool = True) -> None:
+    def _respond(
+        self,
+        message: str,
+        *,
+        speak: bool = True,
+        speak_text: str | None = None,
+    ) -> None:
         self.bridge.response_changed.emit(message)
         if speak and self._tts is not None and self.config.tts_enabled:
-            self._tts.speak(message)
+            self._tts.speak(speak_text if speak_text is not None else message)
 
     def _audio_loop(self) -> None:
         try:
@@ -232,8 +221,6 @@ class ChintuRuntime:
                             continue
                         self.bridge.microphone_rms_changed.emit(self._capture.rms)
                         segment = detector.process_frame(frame)
-                        if detector.speech_active:
-                            self._interrupt_tts_for_speech()
                         if segment is not None:
                             logger.info(
                                 "VAD utterance captured: duration=%.2fs peak_rms=%.4f backend=%s",
@@ -275,19 +262,10 @@ class ChintuRuntime:
         logger.info("Audio worker stopped")
 
     def _queue_speech_segment(self, segment: SpeechSegment) -> None:
-        self._interrupt_tts_for_speech()
         with self._state_lock:
             current_state = self.state.state
             if current_state is AssistantState.SPEAKING:
-                self._tts_barge_in.set()
-                if self._tts is not None:
-                    self._tts.interrupt()
-                self._tts_echo_gate_until = 0.0
-                self.state.transition(AssistantState.LISTENING)
-                if self._asr is None:
-                    return
-                target_queue = self._command_segments
-                purpose = "Command ASR (barge-in)"
+                return
             elif current_state is AssistantState.SLEEPING:
                 target_queue = self._wake_segments
                 purpose = "Wake confirmation"
@@ -505,10 +483,11 @@ class ChintuRuntime:
                 rag_result.confidence,
                 len(rag_result.answer),
             )
-            response = rag_result.answer
+            spoken_response = rag_result.answer
+            display_response = rag_result.answer
             if rag_result.verified and rag_result.source_title:
-                response = f"{response} Source: {rag_result.source_title}."
-            self._respond(response)
+                display_response = f"{display_response} Source: {rag_result.source_title}."
+            self._respond(display_response, speak_text=spoken_response)
         except Exception:
             logger.exception("RAG information retrieval failed")
             self._respond("I couldn't look up that information. Please try again.")

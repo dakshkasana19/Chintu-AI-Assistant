@@ -188,7 +188,7 @@ class IntentRouter:
 
         if self._looks_like_information_request(command):
             return Intent("information_request", {"query": text.strip()})
-        return Intent("unknown", {"text": text.strip()}, 0.0)
+        return Intent("information_request", {"query": text.strip()})
 
     @staticmethod
     def _normalize(text: str) -> str:

@@ -2,20 +2,30 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock, patch
 
+import pytest
 
 from chintu.config import AssistantConfig
 from chintu.rag import (
     ABSTENTION_MESSAGE,
+    AnswerPolisherError,
     BM25Reranker,
     GroundingVerifier,
+    MLAssistedReranker,
     OpenMeteoClient,
     RAGPipeline,
     RAGResult,
     ScoredPassage,
     SearchResult,
+    VerifiedAnswer,
     WikipediaClient,
 )
 from chintu.state import AssistantState
+
+
+def test_rag_pipeline_uses_ml_assisted_reranker_by_default() -> None:
+    pipeline = RAGPipeline()
+
+    assert isinstance(pipeline.reranker, MLAssistedReranker)
 
 
 def test_open_meteo_query_detection() -> None:
@@ -253,6 +263,87 @@ def test_rag_pipeline_abstains_when_no_sources() -> None:
 
     assert not res.verified
     assert res.answer == ABSTENTION_MESSAGE
+
+
+def test_rag_pipeline_polishes_only_verified_answers_and_falls_back_on_failure() -> None:
+    weather_client = MagicMock()
+    weather_client.is_weather_query.return_value = False
+    wiki_client = MagicMock()
+    wiki_client.search_and_summarize.return_value = SearchResult(
+        title="Paris",
+        extract="Paris is the capital of France.",
+        url="https://example.com/paris",
+        source="wikipedia",
+    )
+    ddg_client = MagicMock()
+    ddg_client.search.return_value = []
+    verifier = MagicMock()
+    verifier.verify_and_format.return_value = VerifiedAnswer(
+        answer="Paris is the capital of France.",
+        confidence=0.9,
+        verified=True,
+        source_title="Paris",
+        source_url="https://example.com/paris",
+    )
+    polisher = MagicMock()
+    polisher.polish.return_value = "Paris is France's capital."
+    pipeline = RAGPipeline(
+        config=AssistantConfig(llm_enabled=False),
+        weather_client=weather_client,
+        wiki_client=wiki_client,
+        ddg_client=ddg_client,
+        verifier=verifier,
+        answer_polisher=polisher,
+    )
+
+    result = pipeline.answer("What is the capital of France?")
+
+    assert result.answer == "Paris is France's capital."
+    polisher.polish.assert_called_once_with(
+        "What is the capital of France?",
+        "Paris is the capital of France.",
+    )
+
+    polisher.polish.side_effect = AnswerPolisherError("local model unavailable")
+    result = pipeline.answer("What is the capital of France?")
+
+    assert result.answer == "Paris is the capital of France."
+
+    verifier.verify_and_format.return_value.verified = False
+    polisher.polish.reset_mock()
+
+    result = pipeline.answer("What is the capital of France?")
+
+    assert result.answer == "Paris is the capital of France."
+    polisher.polish.assert_not_called()
+
+
+def test_ollama_answer_polisher_posts_only_to_local_endpoint() -> None:
+    from chintu.rag import OllamaAnswerPolisher
+
+    response = MagicMock()
+    response.json.return_value = {"message": {"content": "Paris is France's capital."}}
+    polisher = OllamaAnswerPolisher("http://127.0.0.1:11434", "qwen2.5:3b")
+
+    with patch("chintu.rag.llm.requests.post", return_value=response) as post:
+        answer = polisher.polish("Capital of France?", "Paris is the capital of France.")
+
+    assert answer == "Paris is France's capital."
+    assert post.call_args.args[0] == "http://127.0.0.1:11434/api/chat"
+    payload = post.call_args.kwargs["json"]
+    assert payload["model"] == "qwen2.5:3b"
+    assert payload["stream"] is False
+    assert payload["messages"][1]["content"] == (
+        '{"question": "Capital of France?", "verified_answer": '
+        '"Paris is the capital of France."}'
+    )
+
+
+def test_ollama_answer_polisher_rejects_non_loopback_urls() -> None:
+    from chintu.rag import OllamaAnswerPolisher
+
+    with pytest.raises(ValueError, match="loopback address"):
+        OllamaAnswerPolisher("https://example.com", "qwen2.5:3b")
 
 
 def test_runtime_includes_source_attribution_for_verified_answers() -> None:

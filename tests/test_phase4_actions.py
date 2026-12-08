@@ -54,7 +54,17 @@ def test_router_requires_short_sleep_commands(text: str) -> None:
 
 
 def test_router_does_not_route_exit_word_inside_a_sentence_to_sleep() -> None:
-    assert IntentRouter(["exit"]).route("please exit the browser").name == "unknown"
+    intent = IntentRouter(["exit"]).route("please exit the browser")
+
+    assert intent.name == "information_request"
+    assert intent.slots == {"query": "please exit the browser"}
+
+
+def test_router_routes_a_question_without_an_interrogative_prefix_to_information() -> None:
+    intent = IntentRouter().route("prime minister of India")
+
+    assert intent.name == "information_request"
+    assert intent.slots == {"query": "prime minister of India"}
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,8 @@ import logging
 from dataclasses import dataclass
 
 from ..config import AssistantConfig
+from .llm import AnswerPolisherError, OllamaAnswerPolisher
+from .ml_reranker import MLAssistedReranker
 from .reranker import BM25Reranker
 from .sources import DuckDuckGoClient, OpenMeteoClient, SearchResult, WikipediaClient
 from .verifier import ABSTENTION_MESSAGE, GroundingVerifier, VerifiedAnswer
@@ -24,7 +26,7 @@ class RAGResult:
 
 
 class RAGPipeline:
-    """Orchestrate keyless retrieval sources, BM25 reranking, and grounding verification."""
+    """Orchestrate retrieval, ML-assisted BM25 ranking, and grounding verification."""
 
     def __init__(
         self,
@@ -32,8 +34,9 @@ class RAGPipeline:
         weather_client: OpenMeteoClient | None = None,
         wiki_client: WikipediaClient | None = None,
         ddg_client: DuckDuckGoClient | None = None,
-        reranker: BM25Reranker | None = None,
+        reranker: BM25Reranker | MLAssistedReranker | None = None,
         verifier: GroundingVerifier | None = None,
+        answer_polisher: OllamaAnswerPolisher | None = None,
     ) -> None:
         cfg = config or AssistantConfig()
         timeout = cfg.rag_timeout_seconds
@@ -43,8 +46,17 @@ class RAGPipeline:
         self.weather_client = weather_client or OpenMeteoClient(timeout=timeout)
         self.wiki_client = wiki_client or WikipediaClient(timeout=timeout)
         self.ddg_client = ddg_client or DuckDuckGoClient(timeout=timeout, max_results=max_results)
-        self.reranker = reranker or BM25Reranker()
+        self.reranker = reranker or MLAssistedReranker(
+            cfg.model_path / "rag" / "passage_ranker.joblib"
+        )
         self.verifier = verifier or GroundingVerifier(min_confidence=min_confidence)
+        self.answer_polisher = answer_polisher
+        if self.answer_polisher is None and cfg.llm_enabled:
+            self.answer_polisher = OllamaAnswerPolisher(
+                base_url=cfg.llm_base_url,
+                model=cfg.llm_model,
+                timeout=cfg.llm_timeout_seconds,
+            )
 
     def answer(self, query: str) -> RAGResult:
         """Process an information query, retrieve evidence, and verify the answer."""
@@ -118,10 +130,16 @@ class RAGPipeline:
 
         # 4. Grounding verification
         verified_answer: VerifiedAnswer = self.verifier.verify_and_format(query_clean, ranked_passages)
+        answer = verified_answer.answer
+        if verified_answer.verified and self.answer_polisher is not None:
+            try:
+                answer = self.answer_polisher.polish(query_clean, answer)
+            except AnswerPolisherError as exc:
+                logger.warning("Local LLM rewrite failed; keeping verified answer: %s", exc)
 
         return RAGResult(
             query=query_clean,
-            answer=verified_answer.answer,
+            answer=answer,
             confidence=verified_answer.confidence,
             verified=verified_answer.verified,
             source_title=verified_answer.source_title,

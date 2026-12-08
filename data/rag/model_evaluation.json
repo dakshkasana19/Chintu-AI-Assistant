@@ -2,8 +2,8 @@
   "dataset": {
     "topics": 100,
     "evidence_bundles": 200,
-    "candidate_labels": 602,
-    "ranker_training_pairs": 210,
+    "candidate_labels": 677,
+    "ranker_training_pairs": 244,
     "split_bundles": {
       "validation": 30,
       "train": 140,
@@ -11,16 +11,18 @@
     },
     "annotation_status_by_split": {
       "train": {
-        "assistant_draft": 140
+        "assistant_provisional_review": 126,
+        "assistant_draft": 14
       },
       "validation": {
-        "assistant_draft": 30
+        "assistant_draft": 12,
+        "assistant_provisional_review": 18
       },
       "test": {
         "user_approved_provisional": 30
       }
     },
-    "caveat": "Train and validation labels remain assistant drafts. Test labels are user-approved provisionally, not expert fact-checked. Metrics are preliminary and do not establish real-world answer quality."
+    "caveat": "Train and validation include assistant-provisional label suggestions that were not user-reviewed. Test labels are user-approved provisionally, not expert fact-checked. Metrics are preliminary and do not establish real-world answer quality."
   },
   "versions": {
     "scikit_learn": "1.7.2"
@@ -29,25 +31,37 @@
     "validation": {
       "tfidf_logistic_regression": {
         "queries": 15.0,
-        "hit_at_1": 0.4666666666666667,
-        "mrr": 0.6666666666666666,
-        "ndcg_at_3": 0.7652539916541926
+        "hit_at_1": 0.4,
+        "mrr": 0.6333333333333333,
+        "ndcg_at_3": 0.6750500492985186
       },
       "bm25_baseline": {
         "queries": 15.0,
         "hit_at_1": 1.0,
         "mrr": 1.0,
-        "ndcg_at_3": 1.0
+        "ndcg_at_3": 0.9981414146541955
+      },
+      "bm25_with_ml_tiebreak": {
+        "queries": 15.0,
+        "hit_at_1": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_3": 0.9981414146541955
       }
     },
     "test": {
       "tfidf_logistic_regression": {
         "queries": 15.0,
         "hit_at_1": 0.26666666666666666,
-        "mrr": 0.5888888888888888,
-        "ndcg_at_3": 0.6918466536713114
+        "mrr": 0.5777777777777776,
+        "ndcg_at_3": 0.6838396933611234
       },
       "bm25_baseline": {
+        "queries": 15.0,
+        "hit_at_1": 1.0,
+        "mrr": 1.0,
+        "ndcg_at_3": 0.998856148527116
+      },
+      "bm25_with_ml_tiebreak": {
         "queries": 15.0,
         "hit_at_1": 1.0,
         "mrr": 1.0,
@@ -72,13 +86,13 @@
       },
       "bm25_grounding_baseline": {
         "bundles": 30,
-        "accuracy": 0.9333333333333333,
-        "precision_answerable": 0.9333333333333333,
+        "accuracy": 0.9,
+        "precision_answerable": 0.875,
         "recall_answerable": 0.9333333333333333,
-        "f1_answerable": 0.9333333333333333,
+        "f1_answerable": 0.9032258064516129,
         "confusion_matrix": {
-          "true_insufficient": 14,
-          "false_answerable": 1,
+          "true_insufficient": 13,
+          "false_answerable": 2,
           "false_insufficient": 1,
           "true_answerable": 14
         }
@@ -89,13 +103,13 @@
         "bundles": 30,
         "accuracy": 0.5,
         "precision_answerable": 0.5,
-        "recall_answerable": 1.0,
-        "f1_answerable": 0.6666666666666666,
+        "recall_answerable": 0.9333333333333333,
+        "f1_answerable": 0.6511627906976745,
         "confusion_matrix": {
-          "true_insufficient": 0,
-          "false_answerable": 15,
-          "false_insufficient": 0,
-          "true_answerable": 15
+          "true_insufficient": 1,
+          "false_answerable": 14,
+          "false_insufficient": 1,
+          "true_answerable": 14
         }
       },
       "bm25_grounding_baseline": {

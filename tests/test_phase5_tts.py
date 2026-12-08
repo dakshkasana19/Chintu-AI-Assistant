@@ -271,7 +271,7 @@ def test_new_speech_cancels_stale_synthesis_before_playback() -> None:
         tts.stop()
 
 
-def test_vad_speech_onset_interrupts_tts_without_echo_gate() -> None:
+def test_speech_during_tts_does_not_cancel_playback() -> None:
     bridge = SimpleNamespace(status_changed=MagicMock())
     runtime = ChintuRuntime(bridge, AssistantConfig(tts_enabled=False))
     interrupt = MagicMock()
@@ -281,14 +281,13 @@ def test_vad_speech_onset_interrupts_tts_without_echo_gate() -> None:
     runtime.state.transition(AssistantState.PROCESSING)
     runtime.state.transition(AssistantState.SPEAKING)
 
-    runtime._interrupt_tts_for_speech()
+    runtime._queue_speech_segment(MagicMock())
 
-    assert runtime.state.state is AssistantState.LISTENING
-    assert runtime._tts_barge_in.is_set()
+    assert runtime.state.state is AssistantState.SPEAKING
     assert runtime._tts_echo_gate_until == 0.0
-    interrupt.assert_called_once_with()
+    interrupt.assert_not_called()
 
     runtime._on_speaking_end()
 
-    assert not runtime._tts_barge_in.is_set()
-    assert runtime._tts_echo_gate_until == 0.0
+    assert runtime.state.state is AssistantState.LISTENING
+    assert runtime._tts_echo_gate_until > time.monotonic()
